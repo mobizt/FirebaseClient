@@ -65,7 +65,7 @@ public:
     }
 
     /* Append the path to URL */
-    void addPath(String &url, const String &path) { sut.printTo(url, path.length(), "%s%s", path.length() == 0 || (path.length() && path[0] != '/') ? "/" : "", path); }
+    void addPath(String &url, const String &path) { sut.printTo(url, path.length(), "%s%s", path.length() == 0 || (path.length() && path[0] != '/') ? "/" : "", path.c_str()); }
 
     /* Append the string with google storage URL */
     void addGStorageURL(String &uri, const String &bucketID, const String &storagePath) { sut.printTo(uri, 500, "gs://%s%s%s", bucketID.c_str(), storagePath[0] != '/' ? "/" : "", storagePath.c_str()); }

@@ -367,7 +367,7 @@ protected:
         options.requestType = cf_create_composite_index;
         options.parent = parent;
         options.payload = index.c_str();
-        sut.printTo(options.extras, collectionId.length() + indexId.length() + 2, "/collectionGroups/%s/indexes%s%s", collectionId.c_str(), indexId.length() ? "/" : "", indexId.length() ? index.c_str() : "");
+        sut.printTo(options.extras, collectionId.length() + indexId.length() + 2, "/collectionGroups/%s/indexes%s%s", collectionId.c_str(), indexId.length() ? "/" : "", indexId.length() ? indexId.c_str() : "");
         reqns::http_request_method method = reqns::http_undefined;
         if (strlen(index.c_str()) > 0)
             method = reqns::http_post; // create

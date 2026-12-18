@@ -91,7 +91,7 @@ public:
     {
         String buf;
         StringUtil sut;
-        sut.printTo(buf, value.length(), "\"%s\"", value);
+        sut.printTo(buf, value.length(), "\"%s\"", value.c_str());
         return buf;
     }
 };
