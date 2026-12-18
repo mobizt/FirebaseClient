@@ -304,7 +304,7 @@ public:
         if (payload && payload[0] == '"' && payload[strlen(payload) - 1] == '"')
         {
             buf = payload + 1;
-            buf[buf.length() - 1] = 0;
+            buf.remove(buf.length() - 1);
         }
         else
             buf = payload;

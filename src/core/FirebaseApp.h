@@ -138,7 +138,7 @@ namespace firebase_ns
                     parseItem(sut, payload, str, "\"message\"", ",", p1, p2);
                     parseItem(sut, payload, str, "\"error_description\"", "}", p1, p2);
                     if (str[str.length() - 1] == '"')
-                        str[str.length() - 1] = '\0';
+                        str.remove(str.length() - 1);
                     setLastError(sData ? &sData->aResult : nullptr, code, str);
                 }
             }

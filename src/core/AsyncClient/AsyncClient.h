@@ -1130,8 +1130,15 @@ private:
                 sData->error.code = 0;
                 while (sData->return_type == ret_continue && (sData->response.httpCode == 0 || sData->response.respCtx.stage != res_handler::response_stage_finished))
                 {
-                    sData->response.feedTimer(!sData->async && sync_read_timeout_sec > 0 ? sync_read_timeout_sec : -1);
+                    const auto readBefore = sData->response.respCtx.totalRead;
+                    const auto stageBefore = sData->response.respCtx.stage;
+
                     sData->return_type = receive(sData);
+
+                    // Re-arm the read timer only when the response made progress, so a connection
+                    // that stops delivering bytes (e.g. dead or half-open socket) can still time out.
+                    if (sData->response.respCtx.totalRead != readBefore || sData->response.respCtx.stage != stageBefore)
+                        sData->response.feedTimer(!sData->async && sync_read_timeout_sec > 0 ? sync_read_timeout_sec : -1);
 
                     handleReadTimeout(sData);
 

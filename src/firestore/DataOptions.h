@@ -681,7 +681,7 @@ public:
         {
             if (!updateTrans)
             {
-                buf[buf.length() - 1] = '\0';
+                buf.remove(buf.length() - 1);
                 jut.addObject(buf, "updateTransforms", owriter.getArrayStr(updateTransforms.c_str()), false, true);
             }
             else
