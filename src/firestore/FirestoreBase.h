@@ -87,6 +87,8 @@ protected:
             sut.printTo(request.path, strlen(request.options->parent.getDatabaseId()) + 20, "/%s", strlen(request.options->parent.getDatabaseId()) > 0 ? request.options->parent.getDatabaseId() : "(default)");
 
         sut.addParams(request.options->extras, extras);
+        // Compact JSON: same content without the indentation, about a third of the size for nested documents
+        extras += extras.indexOf('?') == -1 ? "?prettyPrint=false" : "&prettyPrint=false";
 
         url("firestore.googleapis.com");
 
