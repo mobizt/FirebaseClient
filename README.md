@@ -680,6 +680,7 @@ The available options are the following.
 ENABLE_DATABASE // For RTDB compilation
 ENABLE_FIRESTORE // For Firestore compilation
 ENABLE_FIRESTORE_QUERY // For Firestore Query feature compilation
+ENABLE_FIRESTORE_COMPACT_JSON // For requesting the compact (non-indented) JSON response from Firestore
 ENABLE_MESSAGING // For Firebase Cloud Messaging compilation
 ENABLE_STORAGE // For Firebase Storage compilation
 ENABLE_CLOUD_STORAGE // For Google Cloud Storage compilation
