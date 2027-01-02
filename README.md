@@ -681,6 +681,7 @@ ENABLE_DATABASE // For RTDB compilation
 ENABLE_FIRESTORE // For Firestore compilation
 ENABLE_FIRESTORE_QUERY // For Firestore Query feature compilation
 ENABLE_FIRESTORE_COMPACT_JSON // For requesting the compact (non-indented) JSON response from Firestore
+ENABLE_PAYLOAD_CALLBACK // For receiving the response payload in pieces via the callback set with AsyncClientClass::setPayloadCallback
 ENABLE_MESSAGING // For Firebase Cloud Messaging compilation
 ENABLE_STORAGE // For Firebase Storage compilation
 ENABLE_CLOUD_STORAGE // For Google Cloud Storage compilation
@@ -689,6 +690,7 @@ ENABLE_RULESETS // For RuleSets compilation
 ENABLE_PSRAM // For enabling PSRAM support
 ENABLE_OTA // For enabling OTA updates support
 ENABLE_FS // For enabling Flash filesystem support
+ENABLE_GZIP // For requesting and decompressing (streaming) the gzip compressed response (see the note below).
 
 FIREBASE_ASYNC_QUEUE_LIMIT // For maximum async queue limit (number).
 FIREBASE_PRINTF_PORT // For Firebase.printf debug port class object.
@@ -703,6 +705,16 @@ ENABLE_CUSTOM_TOKEN
 ENABLE_ID_TOKEN
 ENABLE_LEGACY_TOKEN
 ```
+
+### Gzip Compressed Response
+
+When `ENABLE_GZIP` is defined, the library requests the gzip compressed response from the server (except for the Realtime Database Stream and the file, blob and OTA downloads) and decompresses it as it arrives with the included [uzlib](https://github.com/pfalcon/uzlib) library.
+
+The Firestore and Firebase Authentication responses are compressed by the server, which reduces the data size over the network by about 5 to 6 times for JSON. The Realtime Database responses are not compressed by the server.
+
+The decompression requires about 40 KB of free memory (with a 33 KB contiguous block for the decompression window) while decoding the response, and the memory is released when the response is completed. If the memory is not enough, the `FIREBASE_ERROR_OUT_OF_MEMORY` (-126) error will be reported.
+
+This option is not recommended for the devices with small memory e.g. ESP8266, SAMD21 (MKR WiFi 1010, Nano 33 IoT) and Renesas RA4M1 (UNO R4 WiFi).
 
 ## Known Issues
 

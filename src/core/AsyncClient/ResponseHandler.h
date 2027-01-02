@@ -12,6 +12,7 @@
 #include "./core/Error.h"
 #include "./core/AsyncClient/ConnectionHandler.h"
 #include "./core/AsyncClient/RequestHandler.h"
+#include "./core/AsyncClient/GzipDecoder.h"
 #include "./core/Utils/StringUtil.h"
 
 namespace resns
@@ -26,6 +27,18 @@ namespace resns
         max_type
     };
 }
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+/**
+ * The callback function that receives the response payload in pieces.
+ * @param data The pointer to the payload data, which is valid only during the call.
+ * @param len The length of the payload data.
+ * @param uid The UID of the task that the payload belongs to.
+ * @param context The user context that was set with AsyncClientClass::setPayloadCallback.
+ * @return bool Return false to cancel the request.
+ */
+typedef bool (*PayloadCallback)(const uint8_t *data, size_t len, const char *uid, void *context);
+#endif
 
 struct res_handler
 {
@@ -152,10 +165,36 @@ public:
     ResponseContext respCtx;
     Timer read_timer;
     bool auth_data_available = false;
+    bool payload_out_of_memory = false; // The payload could not be stored due to insufficient memory.
+#if defined(ENABLE_GZIP)
+    bool payload_decode_error = false; // The gzip compressed payload could not be decompressed.
+    GzipDecoder gzip;
+#endif
 
     tcp_client_type client_type = tcpc_sync;
     Client *client = nullptr;
     Memory mem;
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+    PayloadCallback payload_cb = nullptr; // Assigned per request (non-auth, non-SSE, non-download and non-upload tasks only).
+    void *payload_cb_context = nullptr;
+    const char *payload_cb_uid = nullptr;
+    bool payload_streamed = false;  // The payload was delivered to the callback instead of being stored.
+    bool payload_cancelled = false; // The callback returned false.
+
+    void resetPayloadCallback()
+    {
+        payload_cb = nullptr;
+        payload_cb_context = nullptr;
+        payload_cb_uid = nullptr;
+        payload_streamed = false;
+        payload_cancelled = false;
+    }
+
+    // Only the body of a successful response is delivered to the callback (decompressed if it was gzip compressed),
+    // the error response body is stored and reported as usual.
+    bool isPayloadStream() const { return payload_cb && httpCode >= FIREBASE_ERROR_HTTP_CODE_OK && httpCode < 300 && !flags.sse; }
+#endif
 
     res_handler() {}
 
@@ -477,28 +516,128 @@ public:
                         // this connection.
                         respCtx.abnormalEnd = true;
                     }
-                    respCtx.stage = response_stage_finished;
-                    respCtx.freeBuf();
+#if defined(ENABLE_GZIP)
+                    // The compressed payload ended before the end of the compressed stream.
+                    if (flags.gzip && gzip.isActive() && !gzip.isDone())
+                    {
+                        payload_decode_error = true;
+                        sut.clear(val[resns::payload]);
+                    }
+                    gzip.end();
+#endif
+                    finishPayload();
                 }
                 else
                 {
-                    if (len > 0)
-                    {
-                        payloadRead += len;
-                        respCtx.buf[len] = '\0';
-                        reserveString();
-                        val[resns::payload] += (const char *)respCtx.buf;
-                    }
+                    bool last = (!respCtx.isChunked && respCtx.bytesRemState <= 0) || (respCtx.isChunked && (len == 0 || respCtx.chunkedEnd));
 
-                    if ((!respCtx.isChunked && respCtx.bytesRemState <= 0) || (respCtx.isChunked && (len == 0 || respCtx.chunkedEnd)))
+                    if (len > 0)
+                        payloadRead += len;
+
+#if defined(ENABLE_GZIP)
+                    if (flags.gzip)
                     {
-                        respCtx.stage = response_stage_finished;
-                        respCtx.freeBuf();
+                        if ((len > 0 || last) && !decodeGzip(respCtx.buf, len > 0 ? len : 0, last))
+                            return;
+                    }
+                    else
+#endif
+                    if (len > 0 && !storePayload(respCtx.buf, len))
+                        return;
+
+                    if (last)
+                    {
+#if defined(ENABLE_GZIP)
+                        gzip.end();
+#endif
+                        finishPayload();
                     }
                 }
             }
         }
     }
+
+    void finishPayload()
+    {
+        respCtx.stage = response_stage_finished;
+        respCtx.freeBuf();
+    }
+
+    /**
+     * Store the (decompressed) payload data or deliver it to the payload callback.
+     * @param data The payload data, the buffer must have one extra byte after len for the null terminator.
+     * @param len The length of the payload data.
+     * @return bool false when the payload reading was stopped (cancelled or out of memory).
+     */
+    bool storePayload(uint8_t *data, size_t len)
+    {
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+        if (isPayloadStream())
+        {
+            payload_streamed = true;
+            if (!payload_cb(data, len, payload_cb_uid, payload_cb_context))
+            {
+                payload_cancelled = true;
+                finishPayload();
+                return false;
+            }
+            return true;
+        }
+#endif
+        data[len] = '\0';
+        reserveString();
+        size_t oldLen = val[resns::payload].length();
+        val[resns::payload] += (const char *)data;
+        // The String keeps its old content when the memory allocation fails, the payload would be
+        // incomplete. Stop reading, the rest of the response is still in the socket.
+        if (val[resns::payload].length() < oldLen + strlen((const char *)data))
+        {
+            payload_out_of_memory = true;
+            sut.clear(val[resns::payload]);
+            finishPayload();
+            return false;
+        }
+        return true;
+    }
+
+#if defined(ENABLE_GZIP)
+    static bool gzipOutput(uint8_t *data, size_t len, void *context) { return static_cast<res_handler *>(context)->storePayload(data, len); }
+
+    /**
+     * Decompress the gzip compressed payload data.
+     * @return bool false when the payload reading was stopped.
+     */
+    bool decodeGzip(const uint8_t *data, size_t len, bool last)
+    {
+        if (!gzip.isActive() && !gzip.isDone() && !gzip.begin())
+        {
+            payload_out_of_memory = true;
+            sut.clear(val[resns::payload]);
+            finishPayload();
+            return false;
+        }
+
+        GzipDecoder::gzip_result res = gzip.write(data, len, last, gzipOutput, this);
+
+        if (res == GzipDecoder::gzip_stopped)
+        {
+            // The stage was already finished by storePayload.
+            gzip.end();
+            return false;
+        }
+
+        if (res == GzipDecoder::gzip_error)
+        {
+            payload_decode_error = true;
+            sut.clear(val[resns::payload]);
+            gzip.end();
+            finishPayload();
+            return false;
+        }
+
+        return true;
+    }
+#endif
 
     void reserveString()
     {

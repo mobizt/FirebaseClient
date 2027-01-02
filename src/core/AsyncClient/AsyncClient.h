@@ -47,6 +47,11 @@ private:
     Base64Util b64ut;
     OTAUtil otaut;
     bool inProcess = false, inStopAsync = false;
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+    PayloadCallback payload_cb = nullptr;
+    void *payload_cb_context = nullptr;
+    String payload_cb_uid;
+#endif
 
     // Friends access
     std::vector<uint32_t> &getResultList() { return sman.rVec; }
@@ -348,17 +353,39 @@ private:
 
             if (sData->upload)
                 sData->upload_progress_enabled = false;
+
+#if defined(ENABLE_GZIP)
+            // Request the gzip compressed response, except for the SSE (Realtime Database Stream) and download (file, blob and OTA)
+            // tasks whose payloads are not decompressed.
+            bool gzip = !sData->sse && !sData->download && !sData->request.ota;
+#else
+            bool gzip = false;
+#endif
             // Non-auth task header sending.
             if (!sData->auth_used && sData->request.app_token && sData->request.app_token->auth_data_type != user_auth_data_no_token)
             {
                 // Set the auth token to the end point uri or authorization header when it is available.
                 header = sData->request.val[reqns::header];
                 header.replace(FIREBASE_AUTH_PLACEHOLDER, sData->request.app_token->val[app_tk_ns::token]);
+#if defined(ENABLE_GZIP)
+                if (gzip)
+                    req_handler::addGzipHeader(header);
+#endif
                 ret = sendHeader(sData, header.c_str());
                 sut.clear(header);
                 return ret;
             }
             // Auth task header sending.
+            if (gzip)
+            {
+                header = sData->request.val[reqns::header];
+#if defined(ENABLE_GZIP)
+                req_handler::addGzipHeader(header);
+#endif
+                ret = sendHeader(sData, header.c_str());
+                sut.clear(header);
+                return ret;
+            }
             return sendHeader(sData, sData->request.val[reqns::header].c_str());
         }
         else if (sData->state == astate_send_payload)
@@ -473,6 +500,35 @@ private:
             if (sData->response.flags.connection_close && !sData->sse)
                 sman.stop();
 
+            // The payload could not be stored due to insufficient memory. The rest of the
+            // response is still in the socket, terminate the server connection and report the error.
+            bool payload_error = false;
+            if (sData->response.payload_out_of_memory)
+            {
+                sData->response.payload_out_of_memory = false;
+                payload_error = true;
+                sman.stop();
+                sman.setAsyncError(sData, astate_read_response, FIREBASE_ERROR_OUT_OF_MEMORY, !sData->sse, false);
+            }
+
+#if defined(ENABLE_GZIP)
+            // The gzip compressed payload could not be decompressed.
+            if (sData->response.payload_decode_error)
+            {
+                sData->response.payload_decode_error = false;
+                payload_error = true;
+                sman.stop();
+                sman.setAsyncError(sData, astate_read_response, FIREBASE_ERROR_GZIP_DECOMPRESSION, !sData->sse, false);
+            }
+#endif
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+            // The error was reported, do not report the completion of the payload delivered to the callback.
+            if (payload_error)
+                sData->response.resetPayloadCallback();
+#endif
+            (void)payload_error;
+
             sData->response.respCtx.stage = sData->response.flags.sse ? res_handler::response_stage_payload : res_handler::response_stage_finished;
 
             String *payload = &sData->response.val[resns::payload];
@@ -489,6 +545,37 @@ private:
                     sman.returnResult(sData, true);
                 }
             }
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+            if (sData->response.payload_cancelled)
+            {
+                // Cancelled by the payload callback. The rest of the response is still in the socket.
+                sData->response.resetPayloadCallback();
+                sman.stop();
+                sman.setAsyncError(sData, astate_read_response, FIREBASE_ERROR_OPERATION_CANCELLED, true, false);
+            }
+            else if (sData->response.payload_streamed && !sData->response.flags.sse)
+            {
+                bool complete = !sData->response.respCtx.abnormalEnd &&
+                                (sData->response.respCtx.isChunked ? sData->response.respCtx.chunkedEnd : sData->response.respCtx.bytesRemState <= 0);
+
+                sData->response.resetPayloadCallback();
+
+                if (complete)
+                {
+                    // The payload was delivered to the callback, report the completion with an empty payload.
+                    sData->aResult.data_log.push_back(-2, "");
+                    sData->response.flags.payload_available = true;
+                    sman.returnResult(sData, true);
+                }
+                else
+                {
+                    // The response was cut short, the pieces already delivered should be discarded.
+                    sman.stop();
+                    sman.setAsyncError(sData, astate_read_response, sData->response.respCtx.abnormalEnd ? FIREBASE_ERROR_TCP_RECEIVE_TIMEOUT : FIREBASE_ERROR_TCP_DISCONNECTED, true, false);
+                }
+            }
+#endif
 
             if (sData->aResult.download_data.total > 0)
                 sData->aResult.data_log.reset();
@@ -999,6 +1086,23 @@ private:
         sData->response.toFillIndex = 0;
         sData->response.toFillLen = 0;
         sData->response.auth_data_available = false;
+        sData->response.payload_out_of_memory = false;
+#if defined(ENABLE_GZIP)
+        sData->response.payload_decode_error = false;
+        sData->response.gzip.end();
+#endif
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+        sData->response.resetPayloadCallback();
+        // The auth (token) response is parsed by the library, and the SSE, download and upload responses have their own handling.
+        if (payload_cb && !sData->auth_used && !sData->sse && !sData->download && !sData->upload &&
+            (payload_cb_uid.length() == 0 || payload_cb_uid == sData->aResult.val[ares_ns::res_uid]))
+        {
+            sData->response.payload_cb = payload_cb;
+            sData->response.payload_cb_context = payload_cb_context;
+            sData->response.payload_cb_uid = sData->aResult.val[ares_ns::res_uid].c_str();
+        }
+#endif
     }
 
     void returnResult(async_data *sData) { *sData->refResult = sData->aResult; }
@@ -1305,6 +1409,38 @@ public:
      * @param timeoutSec The TCP session timeout in seconds (> 150 seconds).
      */
     void setSessionTimeout(uint32_t timeoutSec) { sman.session_timeout_sec = timeoutSec; }
+
+#if defined(ENABLE_PAYLOAD_CALLBACK)
+    /**
+     * Set the callback function to receive the response payload in pieces instead of storing it.
+     *
+     * @param cb The PayloadCallback function. Set it to nullptr to remove the callback.
+     * @param context The optional user context that will be passed to the callback.
+     * @param uid The optional task UID. If set, only the response of the task with this UID is delivered to the callback.
+     *
+     * The callback function is defined as the following.
+     * bool (*PayloadCallback)(const uint8_t *data, size_t len, const char *uid, void *context);
+     *
+     * The data is valid only during the call. Return false to cancel the request.
+     *
+     * When the callback was set, the payload of the successful (HTTP status 2xx) response is delivered
+     * to the callback and is not stored. The AsyncResult reports the completion with an empty payload.
+     *
+     * The error response payload, and the payloads of the authentication, SSE (Realtime Database Stream),
+     * download (file, blob and OTA) and upload tasks are not delivered to the callback.
+     *
+     * If the response was cut short or timed out, or was cancelled by the callback, the AsyncResult reports the error,
+     * and the pieces that were already delivered should be discarded.
+     *
+     * This requires the build option ENABLE_PAYLOAD_CALLBACK.
+     */
+    void setPayloadCallback(PayloadCallback cb, void *context = nullptr, const String &uid = "")
+    {
+        payload_cb = cb;
+        payload_cb_context = context;
+        payload_cb_uid = uid;
+    }
+#endif
 
     /**
      * Filtering response payload for Relatime Database SSE streaming.

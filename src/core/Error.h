@@ -66,6 +66,8 @@
 #define FIREBASE_ERROR_FW_UPDATE_OTA_STORAGE_CLASS_OBJECT_UNINITIALIZE -123
 #define FIREBASE_ERROR_INVALID_DATABASE_URL -124
 #define FIREBASE_ERROR_INVALID_HOST -125
+#define FIREBASE_ERROR_OUT_OF_MEMORY -126
+#define FIREBASE_ERROR_GZIP_DECOMPRESSION -127
 
 #include "./core/AsyncResult/AppLog.h"
 
@@ -174,6 +176,12 @@ private:
                 break;
             case FIREBASE_ERROR_INVALID_HOST:
                 err.push_back(code, "invalid host");
+                break;
+            case FIREBASE_ERROR_OUT_OF_MEMORY:
+                err.push_back(code, "out of memory, not enough memory to store the response payload");
+                break;
+            case FIREBASE_ERROR_GZIP_DECOMPRESSION:
+                err.push_back(code, "gzip decompression failed, invalid or incomplete compressed response payload");
                 break;
             default:
                 err.push_back(code, "undefined");
