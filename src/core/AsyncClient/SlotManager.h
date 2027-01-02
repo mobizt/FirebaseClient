@@ -204,9 +204,7 @@ public:
         if (sData->err_timer.remaining() == 0)
         {
             sData->err_timer.feed(5);
-
             error_notify_timeout = sData->aResult.lastError.isError();
-            sData->aResult.lastError.reset();
         }
 
         bool sseTimeout = false;
@@ -253,6 +251,12 @@ public:
             if (!sData->auth_used)
                 firebase_bebug_callback(sData->cb, sData->aResult, __func__, __LINE__, __FILE__);
         }
+
+        // The error was notified to the result callback and the external async result (copied above),
+        // clear it now to prevent the redundant notification.
+        // Clearing it before the notification made the error never reach the result callback.
+        if (error_notify_timeout)
+            sData->aResult.lastError.reset();
 
         if (getResult(sData))
         {
